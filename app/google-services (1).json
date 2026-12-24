@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "128659875410",
+    "project_id": "priya-598bd",
+    "storage_bucket": "priya-598bd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:128659875410:android:2a73bc917e1ab6cd76218b",
+        "android_client_info": {
+          "package_name": "com.example.priyasimulator"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAWDhheRys_vsWq2T-oXwwqsmkENi5p7VQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
