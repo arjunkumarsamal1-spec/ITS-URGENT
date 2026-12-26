@@ -1,6 +1,26 @@
 package com.example.priyasimulator
 
 import android.os.Bundle
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.SecretKeyFactory
+import javax.crypto.SecretKey
+import javax.crypto.KeyGenerator
+import javax.crypto.Cipher
+import java.security.SecureRandom
+import java.security.KeyStore
+import java.io.File
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.Image
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.util.Base64
+import android.security.keystore.KeyProperties
+import android.security.keystore.KeyGenParameterSpec
+import android.net.Uri
+import android.graphics.BitmapFactory
+import android.content.Context
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +40,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -46,7 +67,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.Timestamp
+import com.google.firebase.Timestamp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -86,7 +107,7 @@ class ChatViewModel : ViewModel() {
 
     private val model by lazy {
         Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
-            modelName = "gemini-3.5-flash",
+            modelName = "gemini-2.5-flash",
             systemInstruction = content {
                 text(
                     """
@@ -295,7 +316,7 @@ fun PriyaApp(vm: ChatViewModel = viewModel()) {
             containerColor = Background,
             bottomBar = {
                 NavigationBar(containerColor = SurfaceDark, tonalElevation = 0.dp) {
-                    listOf("Chat", "Calls", "Profile").forEach { item ->
+                    listOf("Chat", "Calls", "Vault", "Profile").forEach { item ->
                         NavigationBarItem(
                             selected = selected == item,
                             onClick = { selected = item },
@@ -303,6 +324,7 @@ fun PriyaApp(vm: ChatViewModel = viewModel()) {
                                 when (item) {
                                     "Chat" -> Icon(Icons.Default.Favorite, null)
                                     "Calls" -> Icon(Icons.Default.Call, null)
+                                    "Vault" -> Icon(Icons.Default.Lock, null)
                                     else -> Icon(Icons.Default.Settings, null)
                                 }
                             },
@@ -355,6 +377,7 @@ fun PriyaApp(vm: ChatViewModel = viewModel()) {
                         )
                     }
                     "Calls" -> CallsScreen { showCallNotice = true }
+                    "Vault" -> PhotoVaultScreen()
                     else -> ProfileScreen()
                 }
             }
@@ -706,3 +729,284 @@ private fun AppLockGate(content: @Composable () -> Unit) {
         }
     }
 }
+
+
+private object VaultCrypto {
+    private const val KEY_ALIAS = "its_urgent_photo_vault_key"
+    private const val PREFS = "private_vault_settings"
+    private const val SALT_KEY = "pin_salt"
+    private const val HASH_KEY = "pin_hash"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun hasPin(context: Context): Boolean = prefs(context).contains(HASH_KEY)
+
+    fun setPin(context: Context, pin: String): Boolean {
+        return try {
+            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val hash = pinHash(pin, salt)
+            prefs(context).edit()
+                .putString(SALT_KEY, Base64.encodeToString(salt, Base64.NO_WRAP))
+                .putString(HASH_KEY, Base64.encodeToString(hash, Base64.NO_WRAP))
+                .apply()
+            true
+        } catch (e: Exception) {
+            Log.e("PhotoVault", "PIN setup failed", e)
+            false
+        }
+    }
+
+    fun verifyPin(context: Context, pin: String): Boolean {
+        return try {
+            val p = prefs(context)
+            val salt = Base64.decode(p.getString(SALT_KEY, "") ?: "", Base64.NO_WRAP)
+            val expected = Base64.decode(p.getString(HASH_KEY, "") ?: "", Base64.NO_WRAP)
+            val actual = pinHash(pin, salt)
+            java.security.MessageDigest.isEqual(expected, actual)
+        } catch (e: Exception) {
+            Log.e("PhotoVault", "PIN verification failed", e)
+            false
+        }
+    }
+
+    private fun pinHash(pin: String, salt: ByteArray): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), salt, 120_000, 256)
+        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(spec).encoded
+    }
+
+    private fun getOrCreateKey(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            "AndroidKeyStore"
+        )
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun encrypt(context: Context, uri: Uri): String {
+        val plain = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalStateException("Unable to read selected photo")
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+        val encrypted = cipher.doFinal(plain)
+        val output = ByteArray(cipher.iv.size + encrypted.size)
+        System.arraycopy(cipher.iv, 0, output, 0, cipher.iv.size)
+        System.arraycopy(encrypted, 0, output, cipher.iv.size, encrypted.size)
+
+        val name = "photo_${System.currentTimeMillis()}.vault"
+        File(context.filesDir, name).writeBytes(output)
+        return name
+    }
+
+    fun decrypt(context: Context, name: String): ByteArray {
+        val stored = File(context.filesDir, name).readBytes()
+        require(stored.size > 12) { "Invalid vault photo" }
+        val iv = stored.copyOfRange(0, 12)
+        val encrypted = stored.copyOfRange(12, stored.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(encrypted)
+    }
+
+    fun list(context: Context): List<String> =
+        context.filesDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".vault") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.map { it.name } ?: emptyList()
+
+    fun delete(context: Context, name: String) {
+        File(context.filesDir, name).delete()
+    }
+}}
+
+@Composable
+private fun PhotoVaultScreen() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var hasPin by remember { mutableStateOf(VaultCrypto.hasPin(context)) }
+    var unlocked by remember { mutableStateOf(false) }
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var photos by remember { mutableStateOf(VaultCrypto.list(context)) }
+    var selectedPhoto by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var selectedName by remember { mutableStateOf<String?>(null) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null && unlocked) {
+            try {
+                VaultCrypto.encrypt(context, uri)
+                photos = VaultCrypto.list(context)
+                error = "Photo encrypted and saved privately."
+            } catch (e: Exception) {
+                Log.e("PhotoVault", "Photo import failed", e)
+                error = "Could not save this photo."
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().background(Background).padding(20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Private Photo Vault", color = White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        Text("Photos are encrypted on this device.", color = SoftText, fontSize = 12.sp)
+
+        if (!unlocked) {
+            Spacer(Modifier.height(28.dp))
+            Text(
+                if (hasPin) "Enter your separate 4-digit vault PIN" else "Create a separate 4-digit vault PIN",
+                color = White,
+                fontSize = 14.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = pin,
+                onValueChange = { pin = it.filter(Char::isDigit).take(4); error = "" },
+                label = { Text("Vault PIN") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                isError = error.isNotBlank(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = White,
+                    unfocusedTextColor = White,
+                    focusedBorderColor = Purple,
+                    unfocusedBorderColor = Color(0xFF4A3A57),
+                    cursorColor = Pink
+                )
+            )
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = {
+                    if (pin.length != 4) {
+                        error = "Enter exactly 4 digits."
+                    } else if (!hasPin) {
+                        if (VaultCrypto.setPin(context, pin)) {
+                            hasPin = true
+                            unlocked = true
+                            pin = ""
+                        } else error = "Could not create your PIN."
+                    } else {
+                        if (VaultCrypto.verifyPin(context, pin)) {
+                            unlocked = true
+                            pin = ""
+                            error = ""
+                        } else {
+                            pin = ""
+                            error = "Incorrect PIN."
+                        }
+                    }
+                },
+                enabled = pin.length == 4,
+                colors = ButtonDefaults.buttonColors(containerColor = Purple)
+            ) {
+                Text(if (hasPin) "Unlock vault" else "Create PIN")
+            }
+            if (error.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(error, color = Pink, fontSize = 12.sp)
+            }
+        } else {
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { photoPicker.launch("image/*") },
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple)
+                ) { Text("Add photo") }
+                OutlinedButton(onClick = {
+                    unlocked = false
+                    selectedPhoto = null
+                    selectedName = null
+                    pin = ""
+                }) { Text("Lock vault", color = Pink) }
+            }
+            if (error.isNotBlank()) {
+                Text(error, color = SoftText, fontSize = 11.sp)
+            }
+            if (selectedPhoto != null) {
+                Spacer(Modifier.height(12.dp))
+                Image(
+                    bitmap = selectedPhoto!!.asImageBitmap(),
+                    contentDescription = "Decrypted private photo",
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 250.dp),
+                    contentScale = ContentScale.Fit
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        selectedPhoto = null
+                        selectedName = null
+                    }) { Text("Close photo", color = Pink) }
+                    TextButton(onClick = {
+                        selectedName?.let { VaultCrypto.delete(context, it) }
+                        photos = VaultCrypto.list(context)
+                        selectedPhoto = null
+                        selectedName = null
+                    }) { Text("Delete photo", color = Pink) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (photos.isEmpty()) {
+                Text("Your vault is empty. Add a photo to get started.", color = SoftText, fontSize = 12.sp)
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(photos, key = { it }) { name ->
+                        Surface(
+                            onClick = {
+                                try {
+                                    val bytes = VaultCrypto.decrypt(context, name)
+                                    selectedPhoto = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                    selectedName = name
+                                    error = ""
+                                } catch (e: Exception) {
+                                    Log.e("PhotoVault", "Photo could not be decrypted", e)
+                                    error = "Could not open this photo."
+                                }
+                            },
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Favorite, null, tint = Pink)
+                                Spacer(Modifier.width(10.dp))
+                                Text("Private photo", color = White, modifier = Modifier.weight(1f))
+                                Text("Open", color = Pink, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Vault files are encrypted locally. Keep your PIN safe; uninstalling the app or clearing its data can permanently remove vault photos.",
+            color = SoftText,
+            fontSize = 10.sp
+        )
+    }
+}
+
