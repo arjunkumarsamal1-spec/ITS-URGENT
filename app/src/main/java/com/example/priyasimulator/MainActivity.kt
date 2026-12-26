@@ -2,6 +2,7 @@
 package com.example.priyasimulator
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -33,13 +34,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-
-// Firebase imports
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
+import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val Background = Color(0xFF100D18)
 private val SurfaceDark = Color(0xFF1B1525)
@@ -68,7 +69,7 @@ class ChatViewModel : ViewModel() {
     var waiting by mutableStateOf(false)
     private var nextId = 4L
 
-    fun send(text: String, scope: kotlinx.coroutines.CoroutineScope) {
+    fun send(text: String, scope: CoroutineScope) {
         if (text.isBlank() || waiting) return
 
         messages = messages + ChatMessage(nextId++, text.trim(), true, "Now")
@@ -101,13 +102,31 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Initialise Firebase first
+        // Initialise Firebase
         FirebaseApp.initializeApp(this)
 
-        // Activate Firebase App Check
+        // Initialise Firebase App Check before using Firebase services
         FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
             PlayIntegrityAppCheckProviderFactory.getInstance()
         )
+
+        // Create an anonymous Firebase account
+        FirebaseAuth.getInstance()
+            .signInAnonymously()
+            .addOnCompleteListener { task ->
+                if (task.isSuccessful) {
+                    Log.d(
+                        "FirebaseAuth",
+                        "Anonymous sign-in successful. UID: ${task.result?.user?.uid}"
+                    )
+                } else {
+                    Log.e(
+                        "FirebaseAuth",
+                        "Anonymous sign-in failed",
+                        task.exception
+                    )
+                }
+            }
 
         setContent {
             PriyaApp()
