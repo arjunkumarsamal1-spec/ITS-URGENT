@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
@@ -249,7 +250,7 @@ class MainActivity : ComponentActivity() {
             .addOnCompleteListener { task ->
                 if (task.isSuccessful) {
                     Log.d("FirebaseAuth", "Anonymous sign-in successful")
-                    setContent { PriyaApp() }
+                    setContent { AppLockGate { PriyaApp() } }
                 } else {
                     Log.e("FirebaseAuth", "Anonymous sign-in failed", task.exception)
                     setContent { StartupErrorScreen() }
@@ -606,5 +607,102 @@ private fun ProfileRow(label: String, value: String) {
     ) {
         Text(label, color = SoftText, fontSize = 12.sp, modifier = Modifier.weight(1f))
         Text(value, color = White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+
+@Composable
+private fun AppLockGate(content: @Composable () -> Unit) {
+    var currentTimePassword by remember { mutableStateOf("") }
+    var enteredPassword by remember { mutableStateOf("") }
+    var unlocked by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimePassword = SimpleDateFormat("HHmm", Locale.getDefault()).format(Date())
+            delay(1000)
+        }
+    }
+
+    if (unlocked) {
+        content()
+    } else {
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                background = Background,
+                surface = SurfaceDark,
+                primary = Pink,
+                onBackground = White,
+                onSurface = White
+            )
+        ) {
+            Column(
+                Modifier.fillMaxSize().background(Background).padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    Icons.Default.Favorite,
+                    contentDescription = null,
+                    tint = Pink,
+                    modifier = Modifier.size(42.dp)
+                )
+                Spacer(Modifier.height(18.dp))
+                Text("IT'S URGENT", color = White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("Enter your phone's current time to unlock", color = SoftText, fontSize = 13.sp)
+                Spacer(Modifier.height(22.dp))
+                OutlinedTextField(
+                    value = enteredPassword,
+                    onValueChange = {
+                        enteredPassword = it.filter(Char::isDigit).take(4)
+                        error = false
+                    },
+                    label = { Text("4-digit time password") },
+                    placeholder = { Text("HHMM") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword,
+                        imeAction = ImeAction.Done
+                    ),
+                    isError = error,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = White,
+                        unfocusedTextColor = White,
+                        focusedBorderColor = Purple,
+                        unfocusedBorderColor = Color(0xFF4A3A57),
+                        cursorColor = Pink,
+                        focusedLabelColor = Pink
+                    )
+                )
+                if (error) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("Incorrect time. Check your phone clock and try again.", color = Pink, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = {
+                        val latestTime = SimpleDateFormat("HHmm", Locale.getDefault()).format(Date())
+                        if (enteredPassword == latestTime) {
+                            unlocked = true
+                        } else {
+                            error = true
+                            enteredPassword = ""
+                        }
+                    },
+                    enabled = enteredPassword.length == 4,
+                    colors = ButtonDefaults.buttonColors(containerColor = Purple)
+                ) {
+                    Text("Unlock")
+                }
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    "This time-based lock is a convenience feature, not strong security.",
+                    color = SoftText,
+                    fontSize = 10.sp
+                )
+            }
+        }
     }
 }
