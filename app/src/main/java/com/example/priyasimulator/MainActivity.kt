@@ -832,7 +832,7 @@ private object VaultCrypto {
     fun delete(context: Context, name: String) {
         File(context.filesDir, name).delete()
     }
-}}
+}
 
 @Composable
 private fun PhotoVaultScreen() {
