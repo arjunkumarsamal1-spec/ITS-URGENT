@@ -36,6 +36,9 @@ jobs:
           
       - name: Build APK
         run: gradle assembleDebug
+        
+      - name: Print debug signing SHA-256
+        run: gradle :app:signingReport
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
